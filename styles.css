@@ -1,0 +1,9 @@
+.fsync-summary, .fsync-panes {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 225px),1fr));gap:var(--size-4-3);margin:1em 0}
+.fsync-summary > div, .fsync-panes > div {padding:var(--size-4-3);background:var(--background-secondary);border-radius:var(--radius-m);min-width:0}
+.fsync-summary small,.fsync-panes small {display:block;color:var(--text-muted);margin-block:4px}
+.fsync-summary strong,.fsync-review .setting-item-name {overflow-wrap:anywhere}
+.fsync-review.modal {width:min(92vw,950px)}
+.fsync-review .setting-item,.fsync-review .setting-item-control {flex-wrap:wrap;gap:var(--size-4-2)}
+.fsync-panes pre {position:relative;overflow:auto;max-height:40vh;white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--font-ui-small);user-select:text}
+.fsync-change {background:var(--text-highlight-bg)}
+.fsync-status {cursor:pointer}
