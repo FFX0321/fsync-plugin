@@ -83,6 +83,7 @@ const DEFAULT_SETTINGS: SyncSettings = {
 };
 const DATA_SCHEMA_VERSION = 1;
 const REMOTE_POLL_INTERVAL_MS = 5000;
+const LOCAL_SYNC_DEBOUNCE_MS = 2000;
 const FRESH_CREATE_SETTLE_MS = 3000;
 
 class SyncApiError extends Error {
@@ -286,7 +287,7 @@ export default class FSyncPlugin extends Plugin {
   private onVaultChange(filePath: string): void {
     if (this.isExcluded(filePath)) return;
     if (!this.ready || !this.syncSettings.autoSync || !this.isConfigured()) return;
-    this.scheduleSync(1000);
+    this.scheduleSync(LOCAL_SYNC_DEBOUNCE_MS);
   }
 
   private onVaultModify(file: TAbstractFile): void {
@@ -329,7 +330,7 @@ export default class FSyncPlugin extends Plugin {
     return this.freshCreations.get(key)?.file === local.file;
   }
 
-  private scheduleSync(delay = 1000): void {
+  private scheduleSync(delay = LOCAL_SYNC_DEBOUNCE_MS): void {
     if (!this.ready || !this.syncSettings.autoSync || !this.isConfigured()) return;
     if (this.debounceTimer !== undefined) window.clearTimeout(this.debounceTimer);
     this.debounceTimer = window.setTimeout(() => {
@@ -418,7 +419,7 @@ export default class FSyncPlugin extends Plugin {
         this.syncAgain = false;
         if (this.syncSettings.autoSync) {
           this.setStatus(tr("Changes detected. Checking again…", "변경 감지 · 다시 확인 중…"));
-          this.scheduleSync(1000);
+          this.scheduleSync(LOCAL_SYNC_DEBOUNCE_MS);
         } else {
           this.setStatus(tr("Changes detected. Run Sync now again.", "파일이 변경됐습니다. 지금 동기화를 다시 실행하세요."));
         }
@@ -1411,7 +1412,7 @@ export default class FSyncPlugin extends Plugin {
     await this.storeSettings();
     if (this.ready && this.syncSettings.autoSync && this.isConfigured()) {
       this.startRemotePolling();
-      this.scheduleSync(1000);
+      this.scheduleSync(LOCAL_SYNC_DEBOUNCE_MS);
     } else {
       this.cancelAutoWork();
       this.setStatus(this.syncSettings.autoSync ? tr("Setup required", "설정 필요") : tr("Automatic sync off", "자동 동기화 꺼짐"));
