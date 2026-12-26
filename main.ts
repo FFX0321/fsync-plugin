@@ -122,6 +122,7 @@ export default class FSyncPlugin extends Plugin {
     serverCursor: 0,
   };
   private decision?: { signature: string; kind: Decision };
+  private batchDecisions?: Map<string, Decision>;
   private ready = false;
   private hasCompletedSync = false;
   private unloaded = false;
@@ -352,6 +353,7 @@ export default class FSyncPlugin extends Plugin {
 
   private cancelAutoWork(resetCursor = false): void {
     this.decision = undefined;
+    this.batchDecisions = undefined;
     this.lastConflicts = [];
     this.lifecycleGeneration++;
     this.syncAgain = false;
@@ -558,6 +560,8 @@ export default class FSyncPlugin extends Plugin {
     const conflicts: ConflictInfo[] = [];
     const decision = this.decision;
     this.decision = undefined;
+    const batchDecisions = this.batchDecisions;
+    this.batchDecisions = undefined;
     let deletes = 0;
     for (const [key, remote] of remotes) {
       const action = planPath(locals.get(key)?.version ?? null, remote, this.state.files[key] ?? null);
@@ -600,10 +604,12 @@ export default class FSyncPlugin extends Plugin {
       // Apply one choice only to the exact versions displayed in the dialog.
       const signature = JSON.stringify([generation, displayPath, action.kind, local?.version.sha256,
         remote?.path, remote?.revision, remote?.sha256, remote?.deleted]);
-      const choice = decision?.signature === signature ? decision.kind : undefined;
-      if (action.kind === "conflict" && remote) {
-        if (choice === "upload" && local) action = { kind: "upload" };
-        if (choice === "download" && !remote.deleted) action = { kind: "download" };
+      const choice = decision?.signature === signature ? decision.kind : batchDecisions?.get(signature);
+      if (action.kind === "conflict") {
+        if (choice === "upload" && local && (remote || action.reason === "server-entry-missing")) {
+          action = { kind: "upload" };
+        }
+        if (choice === "download" && remote && !remote.deleted) action = { kind: "download" };
       }
       if (this.state.holdDeletes && (action.kind === "delete-local" || action.kind === "delete-remote") && choice !== action.kind) {
         conflicts.push({ path: displayPath, signature, remote: remote ?? undefined, deletion: action.kind, reason: action.kind,
@@ -616,7 +622,8 @@ export default class FSyncPlugin extends Plugin {
         }
         conflicts.push({
           path: displayPath,
-          reason: action.reason, remote: remote ?? undefined, signature: remote ? signature : undefined,
+          reason: action.reason, remote: remote ?? undefined,
+          signature: remote || (local && action.reason === "server-entry-missing") ? signature : undefined,
           localHash: local?.version.sha256 ?? null,
           serverHash: remote?.deleted ? null : remote?.sha256 ?? null,
         });
@@ -625,6 +632,17 @@ export default class FSyncPlugin extends Plugin {
 
       if (action.kind === "unchanged") {
         if (local) this.clearFreshCreation(local.file);
+        continue;
+      }
+
+      if (action.kind === "forget") {
+        if (await this.app.vault.adapter.exists(displayPath)) {
+          this.scheduleSync(0);
+          continue;
+        }
+        this.assertCurrentGeneration(generation);
+        delete this.state.files[key];
+        await this.persist();
         continue;
       }
 
@@ -1258,6 +1276,40 @@ export default class FSyncPlugin extends Plugin {
       "local-trash-failed": tr("Could not move to trash", "휴지통 이동 실패"),
     };
     modal.modalEl.addClass("fsync-review");
+    const missing = this.lastConflicts.filter(item =>
+      item.reason === "server-entry-missing" && item.localHash && item.signature,
+    );
+    if (missing.length > 1) {
+      new Setting(modal.contentEl)
+        .setName(tr(`Upload ${missing.length} missing files`, `서버에 없는 파일 ${missing.length}개 업로드`))
+        .setDesc(tr("Only files still absent from the server are uploaded. Existing server files are preserved.",
+          "서버에 여전히 없는 파일만 업로드합니다. 서버의 기존 파일은 유지됩니다."))
+        .addButton(button => button.setWarning()
+          .setButtonText(tr("Review batch", "일괄 업로드 검토"))
+          .onClick(() => {
+            const confirm = new Modal(this.app);
+            confirm.setTitle(tr("Upload missing files?", "누락 파일을 업로드할까요?"));
+            confirm.contentEl.createEl("p", { text: tr(
+              `Upload ${missing.length} local files to the server. Changed files will be skipped.`,
+              `로컬 파일 ${missing.length}개를 서버에 업로드합니다. 변경된 파일은 건너뜁니다.`,
+            ) });
+            new Setting(confirm.contentEl)
+              .addButton(cancel => cancel.setButtonText(tr("Cancel", "취소")).onClick(() => confirm.close()))
+              .addButton(accept => accept.setWarning()
+                .setButtonText(tr("Upload", "업로드"))
+                .onClick(async () => {
+                  confirm.close();
+                  if (this.syncing || missing.some(item => !this.lastConflicts.includes(item))) {
+                    new Notice(tr("Reopen the review.", "검토 창을 다시 열어 주세요."));
+                    return;
+                  }
+                  modal.close();
+                  this.batchDecisions = new Map(missing.map(item => [item.signature!, "upload"]));
+                  try { await this.runSync(true); } finally { this.batchDecisions = undefined; }
+                }));
+            confirm.open();
+          }));
+    }
     for (const item of this.lastConflicts) {
       const row = new Setting(modal.contentEl).setName(item.path).setDesc(reasons[item.reason] ?? tr(item.reason.replace(/-/g, " "), "다시 동기화하세요 · " + item.reason));
       if (!item.signature) continue;

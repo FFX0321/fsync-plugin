@@ -31,6 +31,11 @@ test("initial sync holds a local file against an unpaired server tombstone", () 
   assert.equal(planPath(local("local"), remote(null, 2, true), null).kind, "conflict");
 });
 
+test("a local file uploads when the server entry is absent despite an old baseline", () => {
+  assert.deepEqual(planPath(local("local"), null, baseline("old", 3)), { kind: "upload" });
+  assert.deepEqual(planPath(null, null, baseline("old", 3)), { kind: "forget" });
+});
+
 test("only safe one-sided changes propagate after a common baseline", () => {
   assert.equal(planPath(local("new-local"), remote("base"), baseline("base")).kind, "upload");
   assert.equal(planPath(local("base"), remote("new-server", 2), baseline("base")).kind, "download");

@@ -19,6 +19,7 @@ export interface SyncBaseline {
 
 export type SyncAction =
   | { kind: "baseline" }
+  | { kind: "forget" }
   | { kind: "upload" }
   | { kind: "download" }
   | { kind: "delete-local" }
@@ -45,7 +46,7 @@ export function planPath(
   }
 
   if (!remote) {
-    return { kind: "conflict", reason: "server-entry-missing" };
+    return local ? { kind: "upload" } : { kind: "forget" };
   }
 
   if (local && remote.deleted) {

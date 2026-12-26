@@ -441,6 +441,52 @@ test("different concurrent edits to an existing file remain a conflict", async (
   assert.equal(plugin.lastConflicts[0].reason, "both-sides-changed");
 });
 
+test("missing server entry uploads automatically at revision zero", async () => {
+  const { plugin, requests } = fixture("note.md", "kept locally");
+  plugin.state.files["note.md"] = {
+    path: "note.md", baseHash: hash("old"), serverRevision: 3, serverDeleted: false,
+  };
+
+  await plugin.performSync(0);
+  const upload = requests.find(request => request.method === "PUT");
+  assert.equal(upload?.headers?.["x-base-revision"], "0");
+  assert.equal(plugin.lastConflicts.length, 0);
+  assert.equal(plugin.state.files["note.md"].serverRevision, 1);
+});
+
+test("multiple local files missing from server upload without conflicts", async () => {
+  const { plugin, file, requests } = fixture("first.md", "first");
+  const second = new TFile("second.md");
+  plugin.app.vault.getFiles = () => [file, second];
+  plugin.app.vault.getAbstractFileByPath = (path: string) =>
+    path === second.path ? second : path === file.path ? file : null;
+  plugin.app.vault.readBinary = async (target: TFile) => bytes(target === second ? "second" : "first");
+  for (const [path, content] of [["first.md", "first"], ["second.md", "second"]]) {
+    plugin.state.files[path] = {
+      path, baseHash: hash(content), serverRevision: 2, serverDeleted: false,
+    };
+  }
+  await plugin.performSync(0);
+  assert.deepEqual(requests.filter(request => request.method === "PUT").map(request =>
+    decodeURIComponent(request.endpoint.split("path=")[1])), ["first.md", "second.md"]);
+  assert.equal(plugin.lastConflicts.length, 0);
+});
+
+test("stale baseline for a file absent on both sides is removed without review", async () => {
+  const { plugin, requests } = fixture("old.md", "");
+  plugin.app.vault.getFiles = () => [];
+  plugin.app.vault.getAbstractFileByPath = () => null;
+  plugin.app.vault.adapter.exists = async () => false;
+  plugin.state.files["old.md"] = {
+    path: "old.md", baseHash: hash("old"), serverRevision: 3, serverDeleted: false,
+  };
+
+  await plugin.performSync(0);
+  assert.equal(plugin.state.files["old.md"], undefined);
+  assert.deepEqual(plugin.lastConflicts, []);
+  assert.deepEqual(requests.map(request => request.method), ["GET"]);
+});
+
 test("mass deletion requires individual approval even after count falls below five", async () => {
   const remote = Array.from({length: 5}, (_, i) => ({path: i + ".md", sha256: "old", revision: 1, deleted: false}));
   const {plugin} = fixture("unused.md", "", remote);
