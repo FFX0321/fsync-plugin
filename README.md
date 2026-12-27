@@ -34,10 +34,6 @@ Local files with no entry on the current server upload automatically, even when 
 - **Pause sync** stops automatic sync without requiring a working connection. Use **Show last sync error** from the command palette to diagnose failures.
 - FSync sends file paths, contents, hashes and revision metadata to your server. The server stores readable file history. Config files and trash are excluded. The setup code contains the same secret as your API token.
 
-## Troubleshooting
-
-If the phone cannot connect, check that the URL uses HTTPS and points to the server. A localhost URL always refers to the device running Obsidian. For a rejected token, copy a fresh code from the running installation. If you use your own reverse proxy, enter the external URL and token manually.
-
 ## 한국어 안내
 
 Obsidian 1.11.4 이상과 별도로 설치한 FSync 서버가 필요합니다. 플러그인만으로는 동기화할 수 없습니다. 서버를 먼저 설치하고 실행한 뒤, 서버 주소와 API 토큰 또는 연결 코드를 플러그인 설정에 입력하세요. 서버와 플러그인은 각각 따로 배포됩니다.
@@ -58,6 +54,7 @@ Obsidian 1.11.4 이상과 별도로 설치한 FSync 서버가 필요합니다. �
 ### 문제 해결
 
 연결되지 않으면 서버가 실행 중인지, 입력한 주소가 해당 서버의 주소인지 확인하세요. `localhost`는 Obsidian을 실행 중인 기기 자신을 가리킵니다. 토큰이 거절되면 서버에서 새 연결 코드를 복사하세요. 외부 접속에 리버스 프록시를 쓴다면 플러그인에는 외부에서 접근 가능한 주소를 입력합니다.
+
 ## Development
 
 With Node.js 24, run `npm ci`, `npm run check` and `npm run build` here. Release `main.js`, `manifest.json` and `styles.css` separately under the exact version tag. The repository contains the source.
