@@ -2,7 +2,17 @@
 
 [한국어 안내](#한국어-안내) · The interface follows Obsidian’s language. Korean and English are supported.
 
-Requires Obsidian 1.11.4 or later and a separately installed FSync server. The Obsidian plugin does not include or start the server, so syncing cannot work until you deploy the server and enter its URL and API token (or setup code). Install the server separately from the plugin release.
+Requires Obsidian 1.11.4 or later and a separately installed FSync server. The plugin does not include or start the server, so syncing cannot work until the server is running and its URL and API token (or setup code) are entered in plugin settings.
+
+## Set up the server
+
+Download the latest **FSync Server installer** from [FSync Server GitHub Releases](https://github.com/FFX0321/fsync-server/releases/latest). On your Linux server, install Node.js 24 and Docker Compose v2. Extract `compose.yaml` and `setup.mjs` together into a folder outside your vault, open a terminal in that folder, and run:
+
+```sh
+node setup.mjs
+```
+
+Follow the prompts to start the server. The default local address is `http://127.0.0.1:1717`. To connect from another device, use a server address that device can reach. The installer starts the FSync API only; it does not configure public internet access or a reverse proxy. Keep the setup code private. Run `node setup.mjs --show-code` in a private terminal on the server to display it again.
 
 ## Install or upgrade
 
@@ -36,7 +46,17 @@ Local files with no entry on the current server upload automatically, even when 
 
 ## 한국어 안내
 
-Obsidian 1.11.4 이상과 별도로 설치한 FSync 서버가 필요합니다. 플러그인만으로는 동기화할 수 없습니다. 서버를 먼저 설치하고 실행한 뒤, 서버 주소와 API 토큰 또는 연결 코드를 플러그인 설정에 입력하세요. 서버와 플러그인은 각각 따로 배포됩니다.
+Obsidian 1.11.4 이상과 별도로 설치한 FSync 서버가 필요합니다. 플러그인만으로는 동기화할 수 없습니다. 서버를 먼저 설치하고 실행한 뒤 서버 주소와 API 토큰 또는 연결 코드를 플러그인 설정에 입력하세요. 서버와 플러그인은 따로 배포됩니다.
+
+### 서버 설치
+
+[FSync 서버 최신 릴리스](https://github.com/FFX0321/fsync-server/releases/latest)에서 서버 설치 파일을 받으세요. Linux 서버에 Node.js 24와 Docker Compose v2를 준비한 뒤, 압축 파일의 `compose.yaml`과 `setup.mjs`를 함께 보관함 바깥 폴더에 풉니다. 해당 폴더에서 터미널을 열고 다음을 실행하세요.
+
+```sh
+node setup.mjs
+```
+
+안내에 따라 서버를 시작합니다. 기본 로컬 주소는 `http://127.0.0.1:1717`입니다. 다른 기기에서 연결하려면 그 기기에서 접근 가능한 서버 주소를 사용하세요. 설치 프로그램은 FSync API만 실행하며 외부 인터넷 공개나 리버스 프록시는 설정하지 않습니다. 연결 코드는 비밀 정보이므로 공유하지 마세요. 서버에서 `node setup.mjs --show-code`를 실행하면 코드를 다시 볼 수 있습니다.
 
 ### 설치 및 연결
 
