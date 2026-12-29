@@ -10,6 +10,7 @@ import {
   TFile,
   TFolder,
   requestUrl,
+  requireApiVersion,
 } from "obsidian";
 import { LocalVersion, ServerVersion, SyncBaseline, planPath } from "./sync-planner";
 import { PollController } from "./poll-controller";
@@ -198,8 +199,9 @@ export default class FSyncPlugin extends Plugin {
       }),
     );
 
-    this.registerDomEvent(document, "visibilitychange", () => {
-      if (document.visibilityState === "visible") {
+    const vaultDocument = this.app.workspace.containerEl.ownerDocument;
+    this.registerDomEvent(vaultDocument, "visibilitychange", () => {
+      if (vaultDocument.visibilityState === "visible") {
         this.startRemotePolling();
         this.scheduleSync(0);
       } else {
@@ -343,7 +345,7 @@ export default class FSyncPlugin extends Plugin {
     if (
       this.unloaded ||
       !this.ready ||
-      document.visibilityState !== "visible" ||
+      this.app.workspace.containerEl.ownerDocument.visibilityState !== "visible" ||
       !this.syncSettings.autoSync ||
       !this.isConfigured()
     ) {
@@ -1298,7 +1300,7 @@ export default class FSyncPlugin extends Plugin {
         new Setting(confirm.contentEl)
           .addButton(cancel => cancel.setButtonText(tr("Cancel","취소")).onClick(() => confirm.close()))
           .addButton(ok => {
-            if (typeof ok.setDestructive === "function") ok.setDestructive().setCta();
+            if (requireApiVersion("1.13.0")) ok.setDestructive().setCta();
             else ok.buttonEl.addClass("mod-warning");
             ok.setButtonText(text).onClick(async () => {
               confirm.close();
@@ -1419,7 +1421,7 @@ class SyncSettingTab extends PluginSettingTab {
 
   private refreshSettings(): void {
     this.draft = undefined;
-    if (typeof this.update === "function") this.update();
+    if (requireApiVersion("1.13.0")) this.update();
     else this.renderLegacy();
   }
 
@@ -1471,7 +1473,7 @@ class SyncSettingTab extends PluginSettingTab {
     add(tr("Connection", "서버 연결"), row => {
       const settings = draftSettings();
       const connected = Boolean(settings.token && settings.serverUrl);
-      status = row.descEl.createEl("span", {text: connected
+      status = row.descEl.createSpan({text: connected
         ? tr("Saved server · ", "저장된 서버 · ") + settings.serverUrl
         : tr("Run node setup.mjs in the server folder, then paste the private setup code here.", "서버에서 node setup.mjs를 실행하고 연결 코드를 붙여 넣으세요.")});
     });

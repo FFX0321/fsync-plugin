@@ -1,7 +1,6 @@
-## FSync 0.5.6
+## FSync 0.5.7
 
-- Find FSync settings in Obsidian search on version 1.13 or later. Earlier supported versions keep their settings screen.
-- Check the structure of setup codes before importing connection details.
-- Update confirmation buttons for file replacements and deletions.
-- Remove the obsolete approval dialog for files missing from the server.
-- Document vault access and the data sent to your server.
+- Keep support for Obsidian 1.11.4 by checking the app version before using settings refresh and destructive button APIs added in 1.13.
+- Render the connection status with Obsidian’s native span helper.
+- Track visibility on the vault window when checking for remote changes.
+- Run Obsidian’s recommended lint checks before publishing.

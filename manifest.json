@@ -1,7 +1,7 @@
 {
   "id": "fsync",
   "name": "FSync",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "minAppVersion": "1.11.4",
   "description": "Sync notes and attachments with your own server, review conflicts, and recover local backups.",
   "author": "F2X0321",
