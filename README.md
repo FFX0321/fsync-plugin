@@ -2,21 +2,7 @@
 
 [한국어 안내](#한국어-안내) · The interface follows Obsidian’s language. Korean and English are supported.
 
-Requires Obsidian 1.11.4 or later and a separately installed FSync server. The plugin does not include or start the server, so syncing cannot work until the server is running and its URL and API token (or setup code) are entered in plugin settings.
-
-## Set up the server
-
-FSync Server requires a Linux server, Git, Docker Compose v2, and Node.js 24 or later.
-
-Open a terminal on the server and run:
-
-```sh
-git clone https://github.com/FFX0321/fsync-server
-cd fsync-server
-node setup.mjs
-```
-
-Follow the setup prompts. After setup, you can inspect the API token with `nano .env`. Skip this step if you use the private setup code instead. Keep the token and setup code secret. For plugin connection steps, see the [FSync plugin repository](https://github.com/FFX0321/fsync-plugin).
+Requires Obsidian 1.11.4 or later and a separately installed [FSync Server](https://github.com/FFX0321/fsync-server). The plugin does not include or start the server. Set up the server first, then enter its URL and API token (or setup code) in plugin settings.
 
 ## Install or upgrade
 
@@ -50,21 +36,7 @@ Local files with no entry on the current server upload automatically, even when 
 
 ## 한국어 안내
 
-Obsidian 1.11.4 이상과 별도로 설치한 FSync 서버가 필요합니다. 플러그인만으로는 동기화할 수 없습니다. 서버를 먼저 설치하고 실행한 뒤 서버 주소와 API 토큰 또는 연결 코드를 플러그인 설정에 입력하세요. 서버와 플러그인은 따로 배포됩니다.
-
-### 서버 설치
-
-FSync 서버를 실행하려면 Linux 서버, Git, Docker Compose v2, Node.js 24 이상이 필요합니다.
-
-서버 터미널을 열고 아래 명령을 차례대로 실행하세요.
-
-```sh
-git clone https://github.com/FFX0321/fsync-server
-cd fsync-server
-node setup.mjs
-```
-
-안내에 따라 서버 설정을 마칩니다. 설정 후 `nano .env`를 실행하면 API 토큰을 확인할 수 있습니다. 비공개 연결 코드를 사용한다면 이 단계는 건너뛰세요. API 토큰과 연결 코드는 비밀 정보이므로 공유하지 마세요. 플러그인 연결 방법은 [FSync 플러그인 저장소](https://github.com/FFX0321/fsync-plugin)를 참고하세요.
+Obsidian 1.11.4 이상과 별도로 설치한 [FSync 서버](https://github.com/FFX0321/fsync-server)가 필요합니다. 플러그인만으로는 동기화할 수 없습니다. 서버를 먼저 설치하고 실행한 뒤 서버 주소와 API 토큰 또는 연결 코드를 플러그인 설정에 입력하세요. 서버와 플러그인은 따로 배포됩니다.
 
 ### 설치 및 연결
 
