@@ -6,13 +6,17 @@ Requires Obsidian 1.11.4 or later and a separately installed FSync server. The p
 
 ## Set up the server
 
-Download the latest **FSync Server installer** from [FSync Server GitHub Releases](https://github.com/FFX0321/fsync-server/releases/latest). On your Linux server, install Node.js 24 and Docker Compose v2. Extract `compose.yaml` and `setup.mjs` together into a folder outside your vault, open a terminal in that folder, and run:
+FSync Server requires a Linux server, Git, Docker Compose v2, and Node.js 24 or later.
+
+Open a terminal on the server and run:
 
 ```sh
+git clone https://github.com/FFX0321/fsync-server
+cd fsync-server
 node setup.mjs
 ```
 
-Follow the prompts to start the server. The default local address is `http://127.0.0.1:1717`. To connect from another device, use a server address that device can reach. The installer starts the FSync API only; it does not configure public internet access or a reverse proxy. Keep the setup code private. Run `node setup.mjs --show-code` in a private terminal on the server to display it again.
+Follow the setup prompts. After setup, you can inspect the API token with `nano .env`. Skip this step if you use the private setup code instead. Keep the token and setup code secret. For plugin connection steps, see the [FSync plugin repository](https://github.com/FFX0321/fsync-plugin).
 
 ## Install or upgrade
 
@@ -50,13 +54,17 @@ Obsidian 1.11.4 이상과 별도로 설치한 FSync 서버가 필요합니다. �
 
 ### 서버 설치
 
-[FSync 서버 최신 릴리스](https://github.com/FFX0321/fsync-server/releases/latest)에서 서버 설치 파일을 받으세요. Linux 서버에 Node.js 24와 Docker Compose v2를 준비한 뒤, 압축 파일의 `compose.yaml`과 `setup.mjs`를 함께 보관함 바깥 폴더에 풉니다. 해당 폴더에서 터미널을 열고 다음을 실행하세요.
+FSync 서버를 실행하려면 Linux 서버, Git, Docker Compose v2, Node.js 24 이상이 필요합니다.
+
+서버 터미널을 열고 아래 명령을 차례대로 실행하세요.
 
 ```sh
+git clone https://github.com/FFX0321/fsync-server
+cd fsync-server
 node setup.mjs
 ```
 
-안내에 따라 서버를 시작합니다. 기본 로컬 주소는 `http://127.0.0.1:1717`입니다. 다른 기기에서 연결하려면 그 기기에서 접근 가능한 서버 주소를 사용하세요. 설치 프로그램은 FSync API만 실행하며 외부 인터넷 공개나 리버스 프록시는 설정하지 않습니다. 연결 코드는 비밀 정보이므로 공유하지 마세요. 서버에서 `node setup.mjs --show-code`를 실행하면 코드를 다시 볼 수 있습니다.
+안내에 따라 서버 설정을 마칩니다. 설정 후 `nano .env`를 실행하면 API 토큰을 확인할 수 있습니다. 비공개 연결 코드를 사용한다면 이 단계는 건너뛰세요. API 토큰과 연결 코드는 비밀 정보이므로 공유하지 마세요. 플러그인 연결 방법은 [FSync 플러그인 저장소](https://github.com/FFX0321/fsync-plugin)를 참고하세요.
 
 ### 설치 및 연결
 
