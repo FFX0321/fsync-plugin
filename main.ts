@@ -3,6 +3,7 @@ import {
   Notice,
   Plugin,
   PluginSettingTab,
+  type SettingDefinitionItem,
   RequestUrlResponse,
   Setting,
   TAbstractFile,
@@ -123,7 +124,6 @@ export default class FSyncPlugin extends Plugin {
     serverCursor: 0,
   };
   private decision?: { signature: string; kind: Decision };
-  private batchDecisions?: Map<string, Decision>;
   private ready = false;
   private hasCompletedSync = false;
   private unloaded = false;
@@ -354,7 +354,6 @@ export default class FSyncPlugin extends Plugin {
 
   private cancelAutoWork(resetCursor = false): void {
     this.decision = undefined;
-    this.batchDecisions = undefined;
     this.lastConflicts = [];
     this.lifecycleGeneration++;
     this.syncAgain = false;
@@ -561,8 +560,6 @@ export default class FSyncPlugin extends Plugin {
     const conflicts: ConflictInfo[] = [];
     const decision = this.decision;
     this.decision = undefined;
-    const batchDecisions = this.batchDecisions;
-    this.batchDecisions = undefined;
     let deletes = 0;
     for (const [key, remote] of remotes) {
       const action = planPath(locals.get(key)?.version ?? null, remote, this.state.files[key] ?? null);
@@ -605,9 +602,9 @@ export default class FSyncPlugin extends Plugin {
       // Apply one choice only to the exact versions displayed in the dialog.
       const signature = JSON.stringify([generation, displayPath, action.kind, local?.version.sha256,
         remote?.path, remote?.revision, remote?.sha256, remote?.deleted]);
-      const choice = decision?.signature === signature ? decision.kind : batchDecisions?.get(signature);
+      const choice = decision?.signature === signature ? decision.kind : undefined;
       if (action.kind === "conflict") {
-        if (choice === "upload" && local && (remote || action.reason === "server-entry-missing")) {
+        if (choice === "upload" && local && remote) {
           action = { kind: "upload" };
         }
         if (choice === "download" && remote && !remote.deleted) action = { kind: "download" };
@@ -624,13 +621,12 @@ export default class FSyncPlugin extends Plugin {
         conflicts.push({
           path: displayPath,
           reason: action.reason, remote: remote ?? undefined,
-          signature: remote || (local && action.reason === "server-entry-missing") ? signature : undefined,
+          signature,
           localHash: local?.version.sha256 ?? null,
           serverHash: remote?.deleted ? null : remote?.sha256 ?? null,
         });
         continue;
       }
-
       if (action.kind === "unchanged") {
         if (local) this.clearFreshCreation(local.file);
         continue;
@@ -1269,7 +1265,6 @@ export default class FSyncPlugin extends Plugin {
     const reasons: Record<string, string> = {
       "both-sides-changed": tr("Both copies changed", "양쪽에서 수정됨"),
       "initial-content-mismatch": tr("Different versions on first sync", "첫 연결에서 내용이 다름"),
-      "server-entry-missing": tr("Missing server entry", "서버 항목 누락"),
       "local-file-vs-server-deletion": tr("Deleted on server", "서버에서 삭제됨"),
       "server-deleted-local-file": tr("Deleted on server", "서버에서 삭제됨"),
       "delete-local": tr("Pending local deletion", "기기 삭제 보류"),
@@ -1277,40 +1272,6 @@ export default class FSyncPlugin extends Plugin {
       "local-trash-failed": tr("Could not move to trash", "휴지통 이동 실패"),
     };
     modal.modalEl.addClass("fsync-review");
-    const missing = this.lastConflicts.filter(item =>
-      item.reason === "server-entry-missing" && item.localHash && item.signature,
-    );
-    if (missing.length > 1) {
-      new Setting(modal.contentEl)
-        .setName(tr(`Upload ${missing.length} missing files`, `서버에 없는 파일 ${missing.length}개 업로드`))
-        .setDesc(tr("Only files still absent from the server are uploaded. Existing server files are preserved.",
-          "서버에 여전히 없는 파일만 업로드합니다. 서버의 기존 파일은 유지됩니다."))
-        .addButton(button => button.setWarning()
-          .setButtonText(tr("Review batch", "일괄 업로드 검토"))
-          .onClick(() => {
-            const confirm = new Modal(this.app);
-            confirm.setTitle(tr("Upload missing files?", "누락 파일을 업로드할까요?"));
-            confirm.contentEl.createEl("p", { text: tr(
-              `Upload ${missing.length} local files to the server. Changed files will be skipped.`,
-              `로컬 파일 ${missing.length}개를 서버에 업로드합니다. 변경된 파일은 건너뜁니다.`,
-            ) });
-            new Setting(confirm.contentEl)
-              .addButton(cancel => cancel.setButtonText(tr("Cancel", "취소")).onClick(() => confirm.close()))
-              .addButton(accept => accept.setWarning()
-                .setButtonText(tr("Upload", "업로드"))
-                .onClick(async () => {
-                  confirm.close();
-                  if (this.syncing || missing.some(item => !this.lastConflicts.includes(item))) {
-                    new Notice(tr("Reopen the review.", "검토 창을 다시 열어 주세요."));
-                    return;
-                  }
-                  modal.close();
-                  this.batchDecisions = new Map(missing.map(item => [item.signature!, "upload"]));
-                  try { await this.runSync(true); } finally { this.batchDecisions = undefined; }
-                }));
-            confirm.open();
-          }));
-    }
     for (const item of this.lastConflicts) {
       const row = new Setting(modal.contentEl).setName(item.path).setDesc(reasons[item.reason] ?? tr(item.reason.replace(/-/g, " "), "다시 동기화하세요 · " + item.reason));
       if (!item.signature) continue;
@@ -1336,16 +1297,20 @@ export default class FSyncPlugin extends Plugin {
           tr("Approve this deletion?","이 삭제를 승인할까요?")});
         new Setting(confirm.contentEl)
           .addButton(cancel => cancel.setButtonText(tr("Cancel","취소")).onClick(() => confirm.close()))
-          .addButton(ok => ok.setWarning().setButtonText(text).onClick(async () => {
-        confirm.close();
-        if (this.syncing || !this.lastConflicts.includes(item)) {
-          new Notice(tr("Reopen the review.","검토 창을 다시 열어 주세요."));
-          return;
-        }
-        modal.close();
-        this.decision = { signature: item.signature!, kind };
-        try { await this.runSync(true); } finally { this.decision = undefined; }
-          }));
+          .addButton(ok => {
+            if (typeof ok.setDestructive === "function") ok.setDestructive().setCta();
+            else ok.buttonEl.addClass("mod-warning");
+            ok.setButtonText(text).onClick(async () => {
+              confirm.close();
+              if (this.syncing || !this.lastConflicts.includes(item)) {
+                new Notice(tr("Reopen the review.","검토 창을 다시 열어 주세요."));
+                return;
+              }
+              modal.close();
+              this.decision = { signature: item.signature!, kind };
+              try { await this.runSync(true); } finally { this.decision = undefined; }
+            });
+          });
         confirm.open();
       }));
       if (item.deletion) {
@@ -1445,115 +1410,167 @@ class SyncSettingTab extends PluginSettingTab {
   ) {
     super(app, plugin);
   }
+  private draft?: SyncSettings;
 
-  hide(): void { this.plugin.onStatus = undefined; }
+  hide(): void {
+    this.plugin.onStatus = undefined;
+    this.draft = undefined;
+  }
 
-  display(): void {
-    const { containerEl } = this;
-    containerEl.empty();
-    const panel = containerEl.createDiv({cls:"fsync-summary"});
-    this.plugin.onStatus = () => {
-      const info = this.plugin.summary();
-      panel.empty();
-      for (const [name,value] of [
-        [tr("Status","상태"), info.status], [tr("Last scan","마지막 동기화 검사"), info.time],
-        [tr("Tracked files","동기화 기록 파일"), info.files], [tr("Pending","검토 대기"), info.pending]
-      ]) {
-        const cell = panel.createDiv();
-        cell.createEl("small", {text:String(name)});
-        cell.createEl("strong", {text:String(value)});
-      }
+  private refreshSettings(): void {
+    this.draft = undefined;
+    if (typeof this.update === "function") this.update();
+    else this.renderLegacy();
+  }
+
+  // Obsidian before 1.13 calls display() instead of rendering definitions.
+  display(): void { this.renderLegacy(); }
+
+  private renderLegacy(): void {
+    this.containerEl.empty();
+    for (const row of this.rows()) {
+      const setting = new Setting(this.containerEl).setName(row.name);
+      if (row.desc) setting.setDesc(row.desc);
+      row.draw(setting);
+    }
+  }
+
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    return this.rows().map(({ name, desc, draw }) => ({ name, desc, render: draw }));
+  }
+
+  private rows() {
+    const rows: {name: string; desc?: string; draw: (row: Setting) => void}[] = [];
+    const add = (name: string, draw: (row: Setting) => void, desc?: string) => {
+      rows.push({ name, desc, draw });
     };
-    this.plugin.onStatus();
-    new Setting(containerEl).setName(tr("Connection","서버 연결")).setHeading();
-    const settings = this.plugin.getSettings();
-    const connected = Boolean(settings.token && settings.serverUrl);
-    const status = containerEl.createEl("p", {text: connected
-      ? tr("Saved server · ", "저장된 서버 · ") + settings.serverUrl
-      : tr("Run node setup.mjs in the server folder, then paste the private setup code here.", "서버에서 node setup.mjs를 실행하고 연결 코드를 붙여 넣으세요.")});
+    // Search indexes the definitions without rendering the controls.
+    // Keep secrets out of searchable names and descriptions.
+    const draftSettings = () => this.draft ??= this.plugin.getSettings();
+    let status: HTMLElement;
     let urlField: HTMLInputElement;
     let tokenField: HTMLInputElement;
-    new Setting(containerEl).setName(tr("Setup code", "연결 코드"))
-      .setDesc(tr("Includes your API token. Only use a code from your own server.", "토큰이 포함되어 있습니다. 본인 서버에서 받은 코드만 사용하세요."))
-      .addText(t => {
-        t.inputEl.type = "password";
-        t.inputEl.autocomplete = "off";
-        t.setPlaceholder(tr("Paste code", "코드 붙여넣기")).onChange(value => {
-          if (!value) return;
-          try {
-            const draft = parseSetupCode(value);
-            settings.serverUrl = urlField.value = draft.serverUrl;
-            settings.token = draft.token;
-            tokenField.value = "";
-            tokenField.placeholder = tr("Imported", "가져옴");
-            t.inputEl.value = "";
-            status.setText(tr("Check the address before connecting · ", "연결 전 주소 확인 · ") + settings.serverUrl);
-          } catch {
-            status.setText(tr("Paste the entire setup code or enter the URL and token manually.", "연결 코드 전체를 붙여 넣거나 주소와 토큰을 직접 입력하세요."));
-          }
+    add(tr("Sync status", "동기화 상태"), row => {
+      this.draft = this.plugin.getSettings();
+      row.settingEl.addClass("fsync-summary-row");
+      const panel = row.settingEl.createDiv({cls:"fsync-summary"});
+      this.plugin.onStatus = () => {
+        const info = this.plugin.summary();
+        panel.empty();
+        for (const [name,value] of [
+          [tr("Status","상태"), info.status], [tr("Last scan","마지막 동기화 검사"), info.time],
+          [tr("Tracked files","동기화 기록 파일"), info.files], [tr("Pending","검토 대기"), info.pending]
+        ]) {
+          const cell = panel.createDiv();
+          cell.createEl("small", {text:String(name)});
+          cell.createEl("strong", {text:String(value)});
+        }
+      };
+      this.plugin.onStatus();
+    });
+    add(tr("Connection", "서버 연결"), row => {
+      const settings = draftSettings();
+      const connected = Boolean(settings.token && settings.serverUrl);
+      status = row.descEl.createEl("span", {text: connected
+        ? tr("Saved server · ", "저장된 서버 · ") + settings.serverUrl
+        : tr("Run node setup.mjs in the server folder, then paste the private setup code here.", "서버에서 node setup.mjs를 실행하고 연결 코드를 붙여 넣으세요.")});
+    });
+    add(tr("Setup code", "연결 코드"), row => {
+      const settings = draftSettings();
+      row.addText(t => {
+          t.inputEl.type = "password";
+          t.inputEl.autocomplete = "off";
+          t.setPlaceholder(tr("Paste code", "코드 붙여넣기")).onChange(value => {
+            if (!value) return;
+            try {
+              const draft = parseSetupCode(value);
+              settings.serverUrl = urlField.value = draft.serverUrl;
+              settings.token = draft.token;
+              tokenField.value = "";
+              tokenField.placeholder = tr("Imported", "가져옴");
+              t.inputEl.value = "";
+              status.setText(tr("Check the address before connecting · ", "연결 전 주소 확인 · ") + settings.serverUrl);
+            } catch {
+              status.setText(tr("Paste the entire setup code or enter the URL and token manually.", "연결 코드 전체를 붙여 넣거나 주소와 토큰을 직접 입력하세요."));
+            }
+          });
         });
-      });
-    new Setting(containerEl).setName(tr("Server URL", "서버 주소"))
-      .setDesc(tr("Your server can read all synced files. Check this address carefully.", "서버에서 동기화된 파일을 읽을 수 있습니다. 주소를 확인하세요."))
-      .addText(t => {
-        urlField = t.inputEl;
-        t.setPlaceholder("https://sync.example.org").setValue(settings.serverUrl).onChange(value => {
-          settings.serverUrl = value.trim();
-          settings.token = tokenField.value = "";
-          tokenField.placeholder = tr("Enter token", "토큰 입력");
+    }, tr("Includes your API token. Only use a code from your own server.", "토큰이 포함되어 있습니다. 본인 서버에서 받은 코드만 사용하세요."));
+    add(tr("Server URL", "서버 주소"), row => {
+      const settings = draftSettings();
+      row.addText(t => {
+          urlField = t.inputEl;
+          t.setPlaceholder("https://sync.example.org").setValue(settings.serverUrl).onChange(value => {
+            settings.serverUrl = value.trim();
+            settings.token = tokenField.value = "";
+            tokenField.placeholder = tr("Enter token", "토큰 입력");
+          });
         });
-      });
-    new Setting(containerEl).setName(tr("API token", "API 토큰")).setDesc(tr("Stored in Obsidian Keychain.", "Obsidian 키체인에 저장됩니다."))
-      .addText(t => {
-        tokenField = t.inputEl;
-        tokenField.type = "password";
-        tokenField.autocomplete = "off";
-        t.setPlaceholder(connected ? tr("Saved", "저장됨") : tr("Enter token", "토큰 입력")).onChange(value => { settings.token = value.trim(); });
-      });
-    new Setting(containerEl).setName(tr("Sync preferences","동기화 옵션")).setHeading();
-    new Setting(containerEl).setName(tr("Check server every","서버 확인 주기"))
-      .setDesc(tr("While the app is visible. Local changes sync after about one second.", "앱이 화면에 보일 때 적용됩니다. 기기 변경은 약 1초 뒤 동기화합니다."))
-      .addDropdown(d => {
-        for (const n of [2,5,15,30,60]) d.addOption(String(n), n + tr(" seconds","초"));
-        d.setValue(String(settings.seconds ?? 5)).onChange(v => {settings.seconds = Number(v);});
-      });
-    new Setting(containerEl).setName(tr("Excluded folders","제외 폴더"))
-      .setDesc(tr("One vault-relative path per line. Existing copies stay in place. Re-including resumes sync.", "볼트 기준 경로를 한 줄에 하나씩 입력하세요. 기존 사본은 남고 제외 해제 시 동기화가 재개됩니다."))
-      .addTextArea(t => t.setPlaceholder("Private\nProjects/Drafts").setValue(settings.folders ?? "").onChange(v => {settings.folders = v;}));
-    new Setting(containerEl).setName(tr("Automatic sync", "자동 동기화"))
-      .setDesc(tr("Leave off to check the connection before syncing your vault.", "첫 동기화 전에 연결만 확인하려면 꺼 두세요."))
-      .addToggle(t => t.setValue(settings.autoSync).onChange(value => { settings.autoSync = value; }));
-    new Setting(containerEl).addButton(b => b.setCta().setButtonText(tr("Test and save", "연결 확인 후 저장")).onClick(async () => {
-      const draft = { ...settings };
-      b.setDisabled(true);
-      status.setText(tr("Checking connection…", "연결 확인 중…"));
-      try {
-        const count = await this.plugin.testConnection(draft);
-        if (JSON.stringify(draft) !== JSON.stringify(settings) || !status.isConnected) return;
-        this.plugin.updateSettings(draft);
-        await this.plugin.saveSettings();
-        this.display();
-        new Notice(tr("Connected · ", "연결 성공 · 서버 파일 ") + count + tr(" server files. ", "개. ") + (draft.autoSync ? tr("Automatic sync enabled.", "자동 동기화를 켰습니다.") : tr("Select Sync now when ready.", "준비되면 지금 동기화를 누르세요.")));
-      } catch (error) {
-        status.setText(error instanceof Error ? error.message : tr("Check your server address and token.", "서버 주소와 토큰을 확인하세요."));
-      } finally { b.setDisabled(false); }
-    })).addButton(b => b.setButtonText(tr("Sync now", "지금 동기화")).setDisabled(!connected).onClick(async () => {
-      if (JSON.stringify(settings) !== JSON.stringify(this.plugin.getSettings())) {
-        new Notice(tr("Test and save your changes first.", "먼저 연결을 확인하고 저장하세요."));
-        return;
-      }
-      await this.plugin.syncNow();
-    }));
-    if (connected && settings.autoSync) {
-      new Setting(containerEl).setName(tr("Pause without connecting", "연결 없이 일시 정지"))
-        .addButton(b => b.setButtonText(tr("Pause sync", "동기화 일시 정지")).onClick(async () => {
-          this.plugin.updateSettings({ ...this.plugin.getSettings(), autoSync: false });
+    }, tr("Your server can read all synced files. Check this address carefully.", "서버에서 동기화된 파일을 읽을 수 있습니다. 주소를 확인하세요."));
+    add(tr("API token", "API 토큰"), row => {
+      const settings = draftSettings();
+      const connected = Boolean(settings.token && settings.serverUrl);
+      row.addText(t => {
+          tokenField = t.inputEl;
+          tokenField.type = "password";
+          tokenField.autocomplete = "off";
+          t.setPlaceholder(connected ? tr("Saved", "저장됨") : tr("Enter token", "토큰 입력")).onChange(value => { settings.token = value.trim(); });
+        });
+    }, tr("Stored in Obsidian Keychain.", "Obsidian 키체인에 저장됩니다."));
+    add(tr("Check server every","서버 확인 주기"), row => {
+      const settings = draftSettings();
+      row.addDropdown(d => {
+          for (const n of [2,5,15,30,60]) d.addOption(String(n), n + tr(" seconds","초"));
+          d.setValue(String(settings.seconds ?? 5)).onChange(v => {settings.seconds = Number(v);});
+        });
+    }, tr("While the app is visible. Local changes sync after about two seconds.", "앱이 화면에 보일 때 적용됩니다. 기기 변경은 약 2초 뒤 동기화합니다."));
+    add(tr("Excluded folders","제외 폴더"), row => {
+      const settings = draftSettings();
+      row.addTextArea(t => t.setPlaceholder("Private\nProjects/Drafts").setValue(settings.folders ?? "").onChange(v => {settings.folders = v;}));
+    }, tr("One vault-relative path per line. Existing copies stay in place. Re-including resumes sync.", "볼트 기준 경로를 한 줄에 하나씩 입력하세요. 기존 사본은 남고 제외 해제 시 동기화가 재개됩니다."));
+    add(tr("Automatic sync", "자동 동기화"), row => {
+      const settings = draftSettings();
+      row.addToggle(t => t.setValue(settings.autoSync).onChange(value => { settings.autoSync = value; }));
+    }, tr("Leave off to check the connection before syncing your vault.", "첫 동기화 전에 연결만 확인하려면 꺼 두세요."));
+    add(tr("Sync actions", "동기화 실행"), row => {
+      const settings = draftSettings();
+      const connected = Boolean(settings.token && settings.serverUrl);
+      row.addButton(b => b.setCta().setButtonText(tr("Test and save", "연결 확인 후 저장")).onClick(async () => {
+        const draft = { ...settings };
+        b.setDisabled(true);
+        status.setText(tr("Checking connection…", "연결 확인 중…"));
+        try {
+          const count = await this.plugin.testConnection(draft);
+          if (JSON.stringify(draft) !== JSON.stringify(settings) || !status.isConnected) return;
+          this.plugin.updateSettings(draft);
           await this.plugin.saveSettings();
-          this.display();
-        }));
+          this.refreshSettings();
+          new Notice(tr("Connected · ", "연결 성공 · 서버 파일 ") + count + tr(" server files. ", "개. ") + (draft.autoSync ? tr("Automatic sync enabled.", "자동 동기화를 켰습니다.") : tr("Select Sync now when ready.", "준비되면 지금 동기화를 누르세요.")));
+        } catch (error) {
+          status.setText(error instanceof Error ? error.message : tr("Check your server address and token.", "서버 주소와 토큰을 확인하세요."));
+        } finally { b.setDisabled(false); }
+      })).addButton(b => b.setButtonText(tr("Sync now", "지금 동기화")).setDisabled(!connected).onClick(async () => {
+        if (JSON.stringify(settings) !== JSON.stringify(this.plugin.getSettings())) {
+          new Notice(tr("Test and save your changes first.", "먼저 연결을 확인하고 저장하세요."));
+          return;
+        }
+        await this.plugin.syncNow();
+      }));
+    });
+    const saved = this.plugin.getSettings();
+    if (saved.serverUrl && saved.token && saved.autoSync) {
+      add(tr("Pause without connecting", "연결 없이 일시 정지"), row => {
+        row.addButton(b => b.setButtonText(tr("Pause sync", "동기화 일시 정지")).onClick(async () => {
+              this.plugin.updateSettings({ ...this.plugin.getSettings(), autoSync: false });
+              await this.plugin.saveSettings();
+              this.refreshSettings();
+            }));
+      });
     }
-    new Setting(containerEl).setName(tr("Review and recovery", "검토 및 복구"))
-      .addButton(b => b.setButtonText(tr("Review", "검토")).onClick(() => this.plugin.showConflicts()))
-      .addButton(b => b.setButtonText(tr("Backups", "백업")).onClick(() => this.plugin.recover()));
+    add(tr("Review and recovery", "검토 및 복구"), row => {
+      row.addButton(b => b.setButtonText(tr("Review", "검토")).onClick(() => this.plugin.showConflicts()))
+        .addButton(b => b.setButtonText(tr("Backups", "백업")).onClick(() => this.plugin.recover()));
+    });
+    return rows;
   }
 }

@@ -7,3 +7,6 @@
 .fsync-panes pre {position:relative;overflow:auto;max-height:40vh;white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--font-ui-small);user-select:text}
 .fsync-change {background:var(--text-highlight-bg)}
 .fsync-status {cursor:pointer}
+
+.fsync-summary-row {flex-wrap:wrap}
+.fsync-summary-row .fsync-summary {flex:1 0 100%; min-width:0; margin-bottom:0}

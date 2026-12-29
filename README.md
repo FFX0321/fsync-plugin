@@ -21,6 +21,10 @@ Once connected to the server, press **Sync now** to check, then enable automatic
 The plugin uploads files to the server 2 seconds after they are modified. While Obsidian is open, it checks for server changes every 5 seconds.
 If a file conflict occurs, review both files and choose a version.
 
+### File access and privacy
+
+FSync lists files in your vault to find new, changed, and missing files. It skips excluded folders, the vault configuration folder, and trash. It sends file paths, contents, hashes, and revision information to your server. The server can read file history. Keep your setup code and API token private.
+
 For other questions, contact f2xm0321@gmail.com.
 You can also report issues on [GitHub Issues](https://github.com/FFX0321/fsync-plugin/issues).
 
@@ -44,6 +48,10 @@ Obsidian 1.11.4+, 별도 설치 FSync 플러그인, FSync 서버가 필요합니
 ### 자동 동기화
 파일이 수정된지 2초 뒤 서버로 파일을 업로드합니다. Obsidian이 켜저있는 동안 5초마다 서버의 변경사향을 업데이트합니다.
 만약 파일 충돌이 생길 경우 양쪽 파일을 검토하고 버전을 선택하세요.
+
+### 파일 접근과 개인정보
+
+FSync는 새 파일과 변경·삭제된 파일을 찾기 위해 보관함의 파일 목록을 확인합니다. 제외한 폴더, 보관함 설정 폴더와 휴지통은 동기화 대상에서 제외합니다. 파일 경로, 내용, 해시와 버전 정보를 서버에 전송하며 서버에서는 파일 이력을 읽을 수 있습니다. 연결 코드와 API 토큰은 공유하지 마세요.
 
 기타 문의 사항은
 f2xm0321@gmail.com으로 문의하세요.

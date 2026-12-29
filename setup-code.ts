@@ -1,5 +1,10 @@
 export function parseSetupCode(code: string): {serverUrl: string; token: string} {
-  const { fsync, url, token } = JSON.parse(code);
+  const parsed: unknown = JSON.parse(code);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) ||
+      !("fsync" in parsed) || !("url" in parsed) || !("token" in parsed)) {
+    throw new Error("Invalid setup code");
+  }
+  const { fsync, url, token } = parsed;
   if (fsync !== 1 || typeof url !== "string" || typeof token !== "string" ||
       !/^[\x21-\x7e]{32,}$/.test(token)) throw new Error("Invalid setup code");
   const server = new URL(url);

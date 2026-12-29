@@ -1,0 +1,104 @@
+name: Release FSync
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version in manifest.json (for example 0.5.6, without v)'
+        required: true
+        type: string
+      publish:
+        description: 'Publish the GitHub release after building'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fsync-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check version and release notes
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const version = process.env.GITHUB_EVENT_NAME === 'push' ? require('./manifest.json').version : process.env.VERSION;
+          if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) throw Error('Use x.y.z without v');
+          const manifest = require('./manifest.json');
+          const lock = require('./package-lock.json');
+          const versions = [manifest.version, require('./package.json').version, lock.version, lock.packages[''].version];
+          if (manifest.id !== 'fsync' || versions.some(v => v !== version)) throw Error('Plugin ID or version mismatch');
+          const notes = fs.readFileSync('RELEASE_NOTES.md', 'utf8');
+          if (notes.split(/\r?\n/)[0] !== '## FSync ' + version || !notes.slice(notes.indexOf('\n') + 1).trim() || !notes.includes('\n')) throw Error('Update RELEASE_NOTES.md');
+          NODE
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - name: Collect release files
+        run: |
+          mkdir release
+          for file in main.js manifest.json styles.css RELEASE_NOTES.md; do
+            test -s "$file"
+            cp "$file" release/
+          done
+          git diff --exit-code HEAD -- manifest.json package.json package-lock.json RELEASE_NOTES.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fsync-build
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: fsync-build
+      - name: Reject an existing tag or a newer main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          test "$head" = "$GITHUB_SHA" || { echo "Run again on the latest main commit"; exit 1; }
+          count=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" --jq "[.[] | select(.ref == \"refs/tags/$VERSION\")] | length")
+          test "$count" = 0 || { echo "Tag already exists"; exit 1; }
+      - name: Attest plugin assets
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            main.js
+            styles.css
+            manifest.json
+      - name: Publish from the exact build commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "FSync $VERSION" \
+            --notes-file RELEASE_NOTES.md main.js manifest.json styles.css
