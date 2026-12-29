@@ -66,11 +66,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
-       (github.event_name == 'push' && github.event.before == '621b9b862692c6aaabe117a741b05c749a39642e' &&
-        github.event.head_commit.message == 'Release FSync 0.5.7'))
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -86,7 +82,7 @@ jobs:
       - name: Reject an existing tag or a newer main commit
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.event_name == 'push' && '0.5.7' || inputs.version }}
+          VERSION: ${{ inputs.version }}
         run: |
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           test "$head" = "$GITHUB_SHA" || { echo "Run again on the latest main commit"; exit 1; }
@@ -102,7 +98,7 @@ jobs:
       - name: Publish from the exact build commit
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.event_name == 'push' && '0.5.7' || inputs.version }}
+          VERSION: ${{ inputs.version }}
         run: |
           gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "FSync $VERSION" \
