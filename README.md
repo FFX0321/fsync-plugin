@@ -31,7 +31,7 @@ I'm happy to help. :D
 
 FSync 플러그인은 호스팅 서버 없이는 작동하지 않습니다.
 
-Obsidian 1.11.4+, 별도 설치 FSync 플러그인, FSync 서버가 필요합니ㅏ.
+Obsidian 1.11.4+, 별도 설치 FSync 플러그인, FSync 서버가 필요합니다.
 서버를 먼저 설치하고 실행한 뒤, 서버 주소와 API 토큰 또는 연결 코드를 플러그인 설정에 입력하세요.
 서버는 [여기](https://github.com/FFX0321/fsync-server/releases/latest)에서 다운받을 수 있습니다.
 
