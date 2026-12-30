@@ -2,6 +2,7 @@ import {
   App, Modal, getLanguage,
   Notice,
   Plugin,
+  Platform,
   PluginSettingTab,
   type SettingDefinitionItem,
   RequestUrlResponse,
@@ -13,6 +14,7 @@ import {
   requireApiVersion,
 } from "obsidian";
 import { LocalVersion, ServerVersion, SyncBaseline, planPath } from "./sync-planner";
+import { ChangePage, collectChanges, LARGE_FILE, RemoteEntry, runTransfers, SerialQueue, validPath } from "./sync-engine";
 import { PollController } from "./poll-controller";
 
 import { parseSetupCode } from "./setup-code";
@@ -39,11 +41,14 @@ interface StoredData {
   serverCursor: number;
 }
 
-interface ChangesResponse {
-  changes: Array<{ sequence: number }>;
+interface SyncIndex {
   cursor: number;
-  hasMore: boolean;
+  checkedAt: number;
+  locals: Map<string, LocalFileState>;
+  remotes: Map<string, RemoteEntry>;
 }
+
+const FULL_CHECK_MS = 30 * 60 * 1000;
 
 interface ManifestResponse {
   cursor: number;
@@ -64,6 +69,8 @@ interface RenameResponse {
 interface LocalFileState {
   file: TFile;
   version: LocalVersion;
+  size: number;
+  mtime: number;
 }
 
 type Decision = "upload" | "download" | "delete-local" | "delete-remote";
@@ -131,7 +138,11 @@ export default class FSyncPlugin extends Plugin {
   private syncing = false;
   private syncAgain = false;
   private lifecycleGeneration = 0;
-  private pendingServerCursor = 0;
+  private index?: SyncIndex;
+  private dirty = new Set<string>();
+  private fullRequested = false;
+  private readonly installs = new SerialQueue();
+  private readonly saves = new SerialQueue();
   private debounceTimer: number | undefined;
   private remotePoller: PollController | undefined;
   private readonly freshCreations = new Map<string, { file: TFile; createdAt: number }>();
@@ -188,12 +199,14 @@ export default class FSyncPlugin extends Plugin {
     this.registerEvent(
       this.app.vault.on("delete", (file) => {
         if (file instanceof TFile) this.clearFreshCreation(file);
+        else this.fullRequested = true;
         this.onVaultChange(file.path);
       }),
     );
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
         if (file instanceof TFile) this.onVaultRename(file, oldPath);
+        else this.fullRequested = true;
         this.onVaultChange(file.path);
         this.onVaultChange(oldPath);
       }),
@@ -288,6 +301,7 @@ export default class FSyncPlugin extends Plugin {
 
   private onVaultChange(filePath: string): void {
     if (this.isExcluded(filePath)) return;
+    if (this.ready) this.dirty.add(filePath);
     if (!this.ready || !this.syncSettings.autoSync || !this.isConfigured()) return;
     this.scheduleSync(LOCAL_SYNC_DEBOUNCE_MS);
   }
@@ -323,6 +337,11 @@ export default class FSyncPlugin extends Plugin {
   }
 
   private clearFreshCreation(file: TFile): void {
+    const currentKey = pathKey(file.path);
+    if (this.freshCreations.get(currentKey)?.file === file) {
+      this.freshCreations.delete(currentKey);
+      return;
+    }
     for (const [key, creation] of this.freshCreations) {
       if (creation.file === file) this.freshCreations.delete(key);
     }
@@ -358,6 +377,8 @@ export default class FSyncPlugin extends Plugin {
     this.decision = undefined;
     this.lastConflicts = [];
     this.lifecycleGeneration++;
+    this.index = undefined;
+    this.dirty.clear();
     this.syncAgain = false;
     if (this.debounceTimer !== undefined) {
       window.clearTimeout(this.debounceTimer);
@@ -367,7 +388,6 @@ export default class FSyncPlugin extends Plugin {
     if (resetCursor) {
       this.state.serverCursor = 0;
       this.state.files = {};
-      this.pendingServerCursor = 0;
     }
   }
 
@@ -391,48 +411,28 @@ export default class FSyncPlugin extends Plugin {
     }
     const generation = this.lifecycleGeneration;
     try {
-      const response = await this.requestJson<ChangesResponse>(
-        "GET",
-        `/v1/changes?after=${encodeURIComponent(String(this.state.serverCursor))}`,
-      );
-      this.assertCurrentGeneration(generation);
-      if (
-        !response ||
-        !Array.isArray(response.changes) ||
-        !Number.isSafeInteger(response.cursor) ||
-        response.cursor < 0
-      ) {
-        throw new Error(tr("Invalid change history response.", "변경 기록 응답이 올바르지 않습니다."));
-      }
-      if (response.changes.length === 0) return;
-      const observedCursor = response.changes[response.changes.length - 1].sequence;
-      if (
-        !Number.isSafeInteger(observedCursor) ||
-        observedCursor <= this.state.serverCursor ||
-        observedCursor > response.cursor
-      ) {
-        throw new Error(tr("Invalid sequence in change history.", "변경 기록 순서가 올바르지 않습니다."));
-      }
-      await this.runSync(false, observedCursor, generation);
-    } catch (error) {
-      if (error instanceof SyncCancelledError || !this.isCurrentGeneration(generation)) return;
-      if (error instanceof SyncPassStaleError) {
-        this.syncAgain = false;
-        if (this.syncSettings.autoSync) {
-          this.setStatus(tr("Changes detected. Checking again…", "변경 감지 · 다시 확인 중…"));
-          this.scheduleSync(LOCAL_SYNC_DEBOUNCE_MS);
-        } else {
-          this.setStatus(tr("Changes detected. Run Sync now again.", "파일이 변경됐습니다. 지금 동기화를 다시 실행하세요."));
-        }
+      const index = this.index;
+      if (!index || this.needsFullCheck(index)) {
+        await this.runSync(false, undefined, generation);
         return;
       }
+      const cursor = index.cursor;
+      const page = await this.changesAfter(cursor);
+      this.assertCurrentGeneration(generation);
+      // A local pass can finish while this poll is in flight.
+      if (this.index !== index || index.cursor !== cursor) return;
+      if (Array.isArray(page?.changes) && page.changes.length === 0 &&
+          page.cursor === cursor && page.hasMore === false) return;
+      await this.runSync(false, page, generation);
+    } catch (error) {
+      if (error instanceof SyncCancelledError || !this.isCurrentGeneration(generation)) return;
       this.reportSyncError(error);
     }
   }
 
   private async runSync(
     userInitiated: boolean,
-    observedCursor?: number,
+    page?: ChangePage,
     generation = this.lifecycleGeneration,
   ): Promise<void> {
     if (!this.isConfigured()) {
@@ -441,9 +441,7 @@ export default class FSyncPlugin extends Plugin {
       return;
     }
     if (!this.isCurrentGeneration(generation)) return;
-    if (observedCursor !== undefined) {
-      this.pendingServerCursor = Math.max(this.pendingServerCursor, observedCursor);
-    }
+    if (userInitiated) this.fullRequested = true;
     if (this.syncing) {
       this.syncAgain = true;
       return;
@@ -451,44 +449,12 @@ export default class FSyncPlugin extends Plugin {
     this.syncing = true;
     this.setStatus(tr("Syncing…", "동기화 중…"));
     try {
-      if (observedCursor === undefined) {
-        const changes = await this.requestJson<ChangesResponse>(
-          "GET",
-          `/v1/changes?after=${encodeURIComponent(String(this.state.serverCursor))}`,
-        );
-        this.assertCurrentGeneration(generation);
-        if (
-          !changes ||
-          !Array.isArray(changes.changes) ||
-          !Number.isSafeInteger(changes.cursor) ||
-          changes.cursor < 0
-        ) {
-          throw new Error(tr("Invalid change history response.", "변경 기록 응답이 올바르지 않습니다."));
-        }
-        if (changes.changes.length > 0) {
-          const observedCursor = changes.changes[changes.changes.length - 1].sequence;
-          if (
-            !Number.isSafeInteger(observedCursor) ||
-            observedCursor <= this.state.serverCursor ||
-            observedCursor > changes.cursor
-          ) {
-            throw new Error(tr("Invalid sequence in change history.", "변경 기록 순서가 올바르지 않습니다."));
-          }
-          this.pendingServerCursor = Math.max(this.pendingServerCursor, observedCursor);
-        }
-      }
       do {
         this.syncAgain = false;
         this.assertCurrentGeneration(generation);
-        const cursorForPass = this.pendingServerCursor;
-        await this.performSync(generation);
+        await this.performSync(generation, !userInitiated, page);
+        page = undefined;
         this.assertCurrentGeneration(generation);
-        if (cursorForPass > this.state.serverCursor) {
-          this.state.serverCursor = cursorForPass;
-          if (this.pendingServerCursor <= cursorForPass) this.pendingServerCursor = 0;
-          await this.persist();
-        }
-        if (this.pendingServerCursor > this.state.serverCursor) this.syncAgain = true;
       } while (this.syncAgain && this.isCurrentGeneration(generation));
       this.hasCompletedSync = true;
       this.state.lastSync = Date.now();
@@ -506,6 +472,12 @@ export default class FSyncPlugin extends Plugin {
       }
     } catch (error) {
       if (error instanceof SyncCancelledError || !this.isCurrentGeneration(generation)) return;
+      this.index = undefined;
+      if (error instanceof SyncPassStaleError && this.syncSettings.autoSync) {
+        this.setStatus(tr("Changes detected. Checking again…", "변경 감지 · 다시 확인 중…"));
+        this.scheduleSync();
+        return;
+      }
       this.reportSyncError(error);
     } finally {
       this.syncing = false;
@@ -531,41 +503,110 @@ export default class FSyncPlugin extends Plugin {
     this.lastErrorSignature = message;
   }
 
-  private async performSync(generation: number): Promise<void> {
+  private needsFullCheck(index: SyncIndex): boolean {
+    return this.fullRequested || performance.now() - index.checkedAt >= FULL_CHECK_MS;
+  }
+
+  private changesAfter(cursor: number): Promise<ChangePage> {
+    return this.requestJson<ChangePage>("GET", `/v1/changes?after=${cursor}`);
+  }
+
+  private async performSync(generation: number, incremental = false, page?: ChangePage): Promise<void> {
     if (!this.isConfigured()) {
       this.setStatus(tr("Setup required", "설정 필요"));
       return;
     }
     if (!this.ready) throw new Error(tr("Wait for the vault to finish loading and try again.", "볼트가 열린 뒤 다시 시도하세요."));
-    const manifest = await this.requestJson<ManifestResponse>("GET", "/v1/manifest");
+    const previous = this.index;
+    // The working maps belong only to this pass. Never reuse partial results.
+    this.index = undefined;
+    const dirty = this.dirty;
+    this.dirty = new Set();
+    const full = !incremental || !previous || this.needsFullCheck(previous);
+    this.fullRequested = false;
+    let delta = !full && previous ? await collectChanges(previous.cursor, async cursor => {
+      this.assertCurrentGeneration(generation);
+      return this.changesAfter(cursor);
+    }, page) : null;
     this.assertCurrentGeneration(generation);
-    if (!manifest || !Array.isArray(manifest.files)) {
-      throw new Error(tr("Invalid server manifest.", "서버 파일 목록이 올바르지 않습니다."));
-    }
 
-    const locals = await this.scanLocalFiles(generation);
-    const remotes = new Map<string, ManifestResponse["files"][number]>();
-    for (const entry of manifest.files) {
-      if (typeof entry.path !== "string" || entry.path.includes("\\") || entry.path.includes(":") ||
-          entry.path.split("/").some(part => !part || part === "." || part === "..")) throw new Error(tr("Invalid manifest path", "파일 목록 경로 오류"));
-      if (this.isExcluded(entry.path) || entry.path.split("/").some(part => part.startsWith("."))) continue;
-      const key = pathKey(entry.path);
-      if (remotes.has(key)) throw new Error(tr(`Server paths differ only in case: ${entry.path}`, `서버 경로 대소문자 충돌: ${entry.path}`));
-      remotes.set(key, entry);
+    let index: SyncIndex;
+    let keys: Set<string>;
+    if (delta && previous) {
+      for (const entry of delta.entries) {
+        if (this.isExcluded(entry.path) || entry.path.split("/").some(part => part.startsWith("."))) continue;
+        const key = pathKey(entry.path);
+        const prior = previous.remotes.get(key);
+        // A restored server may have reused a sequence number for a different history.
+        if (prior && entry.revision !== prior.revision + 1) {
+          delta = null;
+          break;
+        }
+        previous.remotes.set(key, entry);
+        dirty.add(entry.path);
+      }
     }
-
-    const keys = new Set<string>([
-      ...Object.keys(this.state.files).filter(key => !this.isExcluded(key)),
-      ...locals.keys(),
-      ...remotes.keys(),
-    ]);
+    if (delta && previous) {
+      index = previous;
+      const affected = dirty;
+      // Retry pending reviews and creations even when no second event arrives.
+      for (const item of this.lastConflicts) affected.add(item.path);
+      for (const item of this.freshCreations.values()) affected.add(item.file.path);
+      // Check cached metadata without opening unchanged files. An explicit
+      // modify event still forces hashing even on coarse timestamp filesystems.
+      for (const { file, version, mtime, size } of index.locals.values()) {
+        if (file.path !== version.path || file.stat?.mtime !== mtime || file.stat?.size !== size) {
+          affected.add(version.path);
+          affected.add(file.path);
+        }
+      }
+      keys = await this.refreshLocalPaths(index, affected, generation);
+      index.cursor = delta.cursor;
+    } else {
+      const manifest = await this.requestJson<ManifestResponse>("GET", "/v1/manifest");
+      this.assertCurrentGeneration(generation);
+      if (!manifest || !Array.isArray(manifest.files) ||
+          !Number.isSafeInteger(manifest.cursor) || manifest.cursor < 0) {
+        throw new Error(tr("Invalid server manifest.", "서버 파일 목록이 올바르지 않습니다."));
+      }
+      const remotes = new Map<string, RemoteEntry>();
+      for (const entry of manifest.files) {
+        if (!validPath(entry.path)) throw new Error(tr("Invalid manifest path", "파일 목록 경로 오류"));
+        if (this.isExcluded(entry.path) || entry.path.split("/").some(part => part.startsWith("."))) continue;
+        const key = pathKey(entry.path);
+        if (remotes.has(key)) throw new Error(tr(`Server paths differ only in case: ${entry.path}`, `서버 경로 대소문자 충돌: ${entry.path}`));
+        remotes.set(key, entry);
+      }
+      const locals = await this.scanLocalFiles(generation);
+      index = { cursor: manifest.cursor, checkedAt: performance.now(), locals, remotes };
+      keys = new Set([
+        ...Object.keys(this.state.files).filter(key => !this.isExcluded(key)),
+        ...locals.keys(),
+        ...remotes.keys(),
+      ]);
+    }
+    const { locals, remotes } = index;
     const conflicts: ConflictInfo[] = [];
     const decision = this.decision;
     this.decision = undefined;
     let deletes = 0;
-    for (const [key, remote] of remotes) {
-      const action = planPath(locals.get(key)?.version ?? null, remote, this.state.files[key] ?? null);
+    const transfers = new Set<string>();
+    const work: string[] = [];
+    for (const key of keys) {
+      const remote = remotes.get(key) ?? null;
+      const local = locals.get(key);
+      const baseline = Object.prototype.hasOwnProperty.call(this.state.files, key) ? this.state.files[key] : null;
+      const action = planPath(local?.version ?? null, remote, baseline);
+      if (action.kind === "unchanged") {
+        if (local) this.clearFreshCreation(local.file);
+        continue;
+      }
+      work.push(key);
       if (action.kind === "delete-local" || action.kind === "delete-remote") deletes++;
+      if ((action.kind === "upload" || action.kind === "download") &&
+          (local?.size ?? 0) < LARGE_FILE && (remote?.size ?? 0) < LARGE_FILE) {
+        transfers.add(key);
+      }
     }
 
     if (deletes >= 5 && !this.state.holdDeletes) {
@@ -575,7 +616,7 @@ export default class FSyncPlugin extends Plugin {
       this.state.holdDeletes = false;
       await this.persist();
     }
-    for (const key of Array.from(keys).sort()) {
+    await runTransfers(work.sort(), Platform?.isMobile ? 2 : 4, key => transfers.has(key), async key => {
       this.assertCurrentGeneration(generation);
       const local = locals.get(key) ?? null;
       let remote = remotes.get(key) ?? null;
@@ -596,7 +637,7 @@ export default class FSyncPlugin extends Plugin {
         const remaining = FRESH_CREATE_SETTLE_MS - (performance.now() - creation.createdAt);
         if (remaining > 0) {
           this.scheduleSync(remaining);
-          continue;
+          return;
         }
         action = { kind: "upload" };
       }
@@ -614,7 +655,7 @@ export default class FSyncPlugin extends Plugin {
       if (this.state.holdDeletes && (action.kind === "delete-local" || action.kind === "delete-remote") && choice !== action.kind) {
         conflicts.push({ path: displayPath, signature, remote: remote ?? undefined, deletion: action.kind, reason: action.kind,
           localHash: local?.version.sha256 ?? null, serverHash: remote?.sha256 ?? null });
-        continue;
+        return;
       }
       if (action.kind === "conflict") {
         if (local && this.isFreshCreation(key, local)) {
@@ -627,22 +668,19 @@ export default class FSyncPlugin extends Plugin {
           localHash: local?.version.sha256 ?? null,
           serverHash: remote?.deleted ? null : remote?.sha256 ?? null,
         });
-        continue;
-      }
-      if (action.kind === "unchanged") {
-        if (local) this.clearFreshCreation(local.file);
-        continue;
+        return;
       }
 
       if (action.kind === "forget") {
         if (await this.app.vault.adapter.exists(displayPath)) {
+          this.dirty.add(displayPath);
           this.scheduleSync(0);
-          continue;
+          return;
         }
         this.assertCurrentGeneration(generation);
         delete this.state.files[key];
         await this.persist();
-        continue;
+        return;
       }
 
       if (action.kind === "baseline") {
@@ -673,14 +711,14 @@ export default class FSyncPlugin extends Plugin {
                 localHash: local.version.sha256,
                 serverHash: remote.sha256,
               });
-              continue;
+              return;
             }
             throw error;
           }
         }
         await this.saveBaseline(key, local?.version.path ?? remote?.path ?? displayPath, local?.version.sha256 ?? null, remote);
         if (local) this.clearFreshCreation(local.file);
-        continue;
+        return;
       }
 
       if (action.kind === "upload") {
@@ -708,11 +746,11 @@ export default class FSyncPlugin extends Plugin {
               localHash: currentHash,
               serverHash: remote?.deleted ? null : remote?.sha256 ?? null,
             });
-            continue;
+            return;
           }
           throw error;
         }
-        continue;
+        return;
       }
 
       if (action.kind === "delete-local") {
@@ -743,7 +781,7 @@ export default class FSyncPlugin extends Plugin {
               localHash: local.version.sha256,
               serverHash: null,
             });
-            continue;
+            return;
           }
           const originalPresent = await this.localPathExists(displayPath);
           const modifiedDuringMove =
@@ -755,7 +793,7 @@ export default class FSyncPlugin extends Plugin {
               localHash: local.version.sha256,
               serverHash: null,
             });
-            continue;
+            return;
           }
           if (!movedToTrash || originalPresent) {
             if (!originalPresent) {
@@ -768,8 +806,10 @@ export default class FSyncPlugin extends Plugin {
               localHash: local.version.sha256,
               serverHash: null,
             });
-            continue;
+            return;
           }
+          this.assertCurrentGeneration(generation);
+          this.dirty.add(displayPath);
           await this.saveBaseline(key, remote.path, null, remote);
           this.clearFreshCreation(local.file);
         } catch (error) {
@@ -780,11 +820,11 @@ export default class FSyncPlugin extends Plugin {
               localHash: local.version.sha256,
               serverHash: null,
             });
-            continue;
+            return;
           }
           throw error;
         }
-        continue;
+        return;
       }
 
       if (action.kind === "delete-remote") {
@@ -798,7 +838,7 @@ export default class FSyncPlugin extends Plugin {
             localHash: null,
             serverHash: remote?.sha256 ?? null,
           });
-          continue;
+          return;
         }
         if (!remote || remote.deleted) {
           conflicts.push({
@@ -807,7 +847,7 @@ export default class FSyncPlugin extends Plugin {
             localHash: null,
             serverHash: remote?.sha256 ?? null,
           });
-          continue;
+          return;
         }
         try {
           this.assertCurrentGeneration(generation);
@@ -833,11 +873,11 @@ export default class FSyncPlugin extends Plugin {
               localHash: null,
               serverHash: remote.sha256,
             });
-            continue;
+            return;
           }
           throw error;
         }
-        continue;
+        return;
       }
 
       if (action.kind === "download") {
@@ -848,16 +888,22 @@ export default class FSyncPlugin extends Plugin {
             localHash: local?.version.sha256 ?? null,
             serverHash: null,
           });
-          continue;
+          return;
         }
         try {
           const downloaded = await this.downloadVersion(remote);
           this.assertCurrentGeneration(generation);
-          await this.assertLocalUnchanged(local, displayPath);
-          this.assertCurrentGeneration(generation);
-          const installPath = local?.version.path ?? remote.path;
-          await this.installLocalFile(installPath, downloaded, local, generation);
-          await this.saveBaseline(key, installPath, remote.sha256, remote);
+          const entry = remote;
+          const installPath = local?.version.path ?? entry.path;
+          await this.installs.run(async () => {
+            this.assertCurrentGeneration(generation);
+            await this.assertLocalUnchanged(local, displayPath);
+            this.assertCurrentGeneration(generation);
+            await this.installLocalFile(installPath, downloaded, local, generation);
+            this.assertCurrentGeneration(generation);
+            this.dirty.add(installPath);
+          });
+          await this.saveBaseline(key, installPath, entry.sha256, entry);
         } catch (error) {
           if (error instanceof ChangedDuringSyncError) {
             conflicts.push({
@@ -866,21 +912,49 @@ export default class FSyncPlugin extends Plugin {
               localHash: local?.version.sha256 ?? null,
               serverHash: remote.sha256,
             });
-            continue;
+            return;
           }
           throw error;
         }
-        continue;
+        return;
       }
 
-    }
+    });
 
-    this.lastConflicts = conflicts;
+    this.assertCurrentGeneration(generation);
+    this.lastConflicts = conflicts.sort((a, b) => a.path.localeCompare(b.path));
+    this.index = index;
+    this.state.serverCursor = index.cursor;
   }
 
-  private async scanLocalFiles(generation: number): Promise<Map<string, LocalFileState>> {
-    const result = new Map<string, LocalFileState>();
-    for (const file of this.app.vault.getFiles()) {
+  private async refreshLocalPaths(
+    index: SyncIndex, affected: Set<string>, generation: number,
+  ): Promise<Set<string>> {
+    const keys = new Set<string>();
+    const candidates = new Set<TFile>();
+    for (const path of affected) {
+      if (this.isExcluded(path)) continue;
+      const key = pathKey(path);
+      keys.add(key);
+      const previous = index.locals.get(key);
+      // On case-sensitive filesystems both spellings might exist.
+      if (previous) {
+        index.locals.delete(key);
+        affected.add(previous.version.path);
+      }
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (file instanceof TFile) candidates.add(file);
+    }
+    await this.scanLocalFiles(generation, candidates, index.locals);
+    return keys;
+  }
+
+  private async scanLocalFiles(
+    generation: number,
+    files: Iterable<TFile> = this.app.vault.getFiles(),
+    result = new Map<string, LocalFileState>(),
+  ): Promise<Map<string, LocalFileState>> {
+    for (const file of files) {
       this.assertCurrentGeneration(generation);
       if (this.isExcluded(file.path)) continue;
       const filePath = file.path;
@@ -888,6 +962,9 @@ export default class FSyncPlugin extends Plugin {
       if (result.has(key)) {
         throw new Error(tr(`Local paths differ only in case: ${filePath}`, `기기 경로 대소문자 충돌: ${filePath}`));
       }
+      const size = file.stat?.size;
+      const mtime = file.stat?.mtime;
+      const observed = this.contentChangeVersions.get(file);
       const bytes = await this.app.vault.readBinary(file);
       this.assertCurrentGeneration(generation);
       if (
@@ -904,8 +981,11 @@ export default class FSyncPlugin extends Plugin {
       ) {
         throw new SyncPassStaleError();
       }
+      if (observed !== this.contentChangeVersions.get(file) || size !== file.stat?.size || mtime !== file.stat?.mtime) {
+        throw new SyncPassStaleError();
+      }
       result.set(key, {
-        file,
+        file, size, mtime,
         version: { path: filePath, sha256: hash },
       });
     }
@@ -955,7 +1035,7 @@ export default class FSyncPlugin extends Plugin {
 
   private async persist(): Promise<void> {
     this.state.settings = { ...this.syncSettings, token: "" };
-    await this.saveData(this.state);
+    await this.saves.run(() => this.saveData(this.state));
   }
 
   private async request(

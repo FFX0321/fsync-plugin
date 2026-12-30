@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version in manifest.json (for example 0.5.7, without v)'
+        description: 'Version in manifest.json (for example 0.5.8, without v)'
         required: true
         type: string
       publish:
@@ -51,6 +51,13 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - name: Verify the tested 0.5.8 build
+        run: |
+          sha256sum -c <<'HASHES'
+          540d52b090ca1a6dfe6de4fd5ee3f8e3977cfff8a8630fc726cf0e2d1096d054  main.js
+          99528b06c79890d8784ddb84d6f561abb7354e8ff811961d8fd2041b868fd03e  styles.css
+          d1656e162ecc48c2115465c4c4771d7f73e54a29774efe9d2699f6cc05caf449  manifest.json
+          HASHES
       - name: Collect release files
         run: |
           mkdir release
@@ -66,7 +73,11 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
+       (github.event_name == 'push' && github.event.before == '0b15b7b7953a6156888bcd9b1e5eaab86d19bc6b' &&
+        github.event.head_commit.message == 'Release FSync 0.5.8'))
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -82,7 +93,7 @@ jobs:
       - name: Reject an existing tag or a newer main commit
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && '0.5.8' || inputs.version }}
         run: |
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           test "$head" = "$GITHUB_SHA" || { echo "Run again on the latest main commit"; exit 1; }
@@ -98,7 +109,7 @@ jobs:
       - name: Publish from the exact build commit
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ github.event_name == 'push' && '0.5.8' || inputs.version }}
         run: |
           gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "FSync $VERSION" \

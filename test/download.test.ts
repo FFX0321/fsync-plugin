@@ -91,7 +91,7 @@ test("an unindexed file on disk blocks remote deletion", async () => {
   plugin.state.files["note.md"] = { path: "note.md", baseHash: "old", serverRevision: 1, serverDeleted: false };
   plugin.requestJson = async (method: string) => {
     assert.equal(method, "GET");
-    return { files: [{ path: "note.md", revision: 1, sha256: "old", deleted: false }] };
+    return { cursor: 0, files: [{ path: "note.md", revision: 1, sha256: "old", deleted: false }] };
   };
   await plugin.performSync(0);
   assert.equal(plugin.lastConflicts.length, 1);

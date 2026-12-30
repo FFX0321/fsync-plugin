@@ -88,7 +88,7 @@ function fixture(path: string, content: string, remoteFiles: object[] = []) {
     headers?: Record<string, string>,
   ) => {
     requests.push({ method, endpoint, headers });
-    if (endpoint === "/v1/manifest") return { files: remoteFiles };
+    if (endpoint === "/v1/manifest") return { cursor: 0, files: remoteFiles };
     if (method === "PUT") {
       const filePath = decodeURIComponent(endpoint.split("path=")[1]);
       const previous = (remoteFiles as Array<{ path: string; revision: number }>)
@@ -468,7 +468,7 @@ test("multiple local files missing from server upload without conflicts", async 
   }
   await plugin.performSync(0);
   assert.deepEqual(requests.filter(request => request.method === "PUT").map(request =>
-    decodeURIComponent(request.endpoint.split("path=")[1])), ["first.md", "second.md"]);
+    decodeURIComponent(request.endpoint.split("path=")[1])).sort(), ["first.md", "second.md"]);
   assert.equal(plugin.lastConflicts.length, 0);
 });
 
@@ -494,7 +494,7 @@ test("mass deletion requires individual approval even after count falls below fi
   for (const f of remote) plugin.state.files[f.path] = {path:f.path, baseHash:"old", serverRevision:1, serverDeleted:false};
   const removed: string[] = [];
   plugin.requestJson = async (method: string, url: string) => {
-    if (method === "GET") return {files: remote};
+    if (method === "GET") return {cursor: 0, files: remote};
     assert.equal(method, "DELETE");
     const path = url.split("=")[1];
     removed.push(path);
