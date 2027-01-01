@@ -573,3 +573,88 @@ test("comparison verifies both copies and highlights changed lines as plain text
   assert.deepEqual(changed,["2  <local>","2  remote"]);
   await assert.rejects(plugin.preview({...item,localHash:"stale"},new Pane()));
 });
+
+test("folder moves use server rename even for a previously deleted destination", async () => {
+  const {plugin,file}=fixture("new/n.md","text");
+  const before={path:"old/n.md",deleted:false,revision:2,sha256:hash("text"),size:4};
+  const dest=tombstone("new/n.md",4);
+  plugin.state.files[before.path]={path:before.path,baseHash:before.sha256,serverRevision:2,serverDeleted:false};
+  plugin.state.files[dest.path]={path:dest.path,baseHash:null,serverRevision:4,serverDeleted:true};
+  plugin.trackMove("old","middle",true);
+  plugin.trackMove("middle","new",true);
+  let count=0;
+  plugin.requestJson=async(method:string,url:string,body:object)=>{
+    if(method==="GET")return {cursor:6,files:[before,dest]};
+    assert.equal(url,"/v1/rename");
+    assert.deepEqual(body,{from:before.path,to:file.path,fromBaseRevision:2,toBaseRevision:4});
+    count++;
+    return {source:tombstone(before.path,3),destination:{...before,path:file.path,revision:5}};
+  };
+  await plugin.performSync(0);
+  assert.equal(count,1);
+  assert.equal(plugin.lastConflicts.length,0);
+  assert.equal(plugin.state.files[file.path].serverRevision,5);
+  assert.equal(plugin.state.files[before.path].serverDeleted,true);
+});
+
+test("batch approval ignores newer revisions and newly pending deletions", async()=>{
+  const rows=Array.from({length:6},(_,n)=>({path:n+".md",revision:1,deleted:false,sha256:"old"}));
+  const {plugin}=fixture("unused","",rows);
+  plugin.app.vault.getFiles=()=>[];
+  const removed:string[]=[];
+  for (const r of rows) plugin.state.files[r.path]={path:r.path,serverRevision:1,serverDeleted:false,baseHash:"old"};
+  plugin.requestJson=async(method:string,url:string)=>{
+    if(method==="GET")return {cursor:7,files:rows};
+    assert.equal(method,"DELETE");
+    const path=url.split("=")[1];
+    removed.push(path);
+    return tombstone(path,2);
+  };
+  await plugin.performSync(0);
+  plugin.approvedDeletes=new Set(plugin.lastConflicts.slice(0,5).map((item:{signature:string})=>item.signature));
+  rows[1].revision++;
+  await plugin.performSync(0);
+  assert.deepEqual(removed,["0.md","2.md","3.md","4.md"]);
+  assert.equal(plugin.lastConflicts.length,2);
+});
+
+test("cancel all only closes review and bulk deletion requires a second click", async()=>{
+  const buttons=new Map<string,()=>Promise<void>>();
+  let closed=0;
+  class Modal {
+    contentEl={createEl(){},createDiv(){},empty(){}};
+    modalEl={addClass(){}};
+    open(){} close(){closed++} setTitle(){}
+  }
+  class Button {
+    label="";
+    setButtonText(value:string){this.label=value;return this;}
+    setDisabled(){return this;}
+    setDestructive(){return this;}
+    setCta(){return this;}
+    onClick(cb:()=>Promise<void>){buttons.set(this.label,cb);return this;}
+  }
+  class Setting {
+    setName(){return this;} setDesc(){return this;}
+    addButton(cb:(button:Button)=>void){cb(new Button());return this;}
+  }
+  const Review=new Function("require","module",bundle+"\nreturn module.exports.default;")(
+    ()=>({...host,Modal,Setting,requireApiVersion:()=>true}),{exports:{}});
+  const p=new Review();
+  const list=[{path:"x",signature:"x",deletion:"delete-local",reason:"delete-local"},
+    {path:"y",signature:"y",reason:"both-sides-changed",localHash:"a",serverHash:"b"}];
+  p.lastConflicts=list;
+  let runs=0;
+  p.runSync=async()=>{runs++;assert.deepEqual([...p.approvedDeletes],["x"]);};
+  p.showConflicts();
+  await buttons.get("Cancel all")!();
+  assert.equal(closed,1);
+  assert.equal(runs,0);
+  assert.equal(p.lastConflicts,list);
+  p.showConflicts();
+  await buttons.get("Delete all")!();
+  assert.equal(runs,0);
+  await buttons.get("Delete 1 file")!();
+  assert.equal(runs,1);
+  assert.equal(p.approvedDeletes,undefined);
+});

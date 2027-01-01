@@ -131,6 +131,7 @@ export default class FSyncPlugin extends Plugin {
     files: {},
     serverCursor: 0,
   };
+  private approvedDeletes?: Set<string>;
   private decision?: { signature: string; kind: Decision };
   private ready = false;
   private hasCompletedSync = false;
@@ -140,6 +141,7 @@ export default class FSyncPlugin extends Plugin {
   private lifecycleGeneration = 0;
   private index?: SyncIndex;
   private dirty = new Set<string>();
+  private readonly moves = new Map<string, string>();
   private fullRequested = false;
   private readonly installs = new SerialQueue();
   private readonly saves = new SerialQueue();
@@ -205,6 +207,7 @@ export default class FSyncPlugin extends Plugin {
     );
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
+        this.trackMove(oldPath, file.path, file instanceof TFolder);
         if (file instanceof TFile) this.onVaultRename(file, oldPath);
         else this.fullRequested = true;
         this.onVaultChange(file.path);
@@ -324,6 +327,78 @@ export default class FSyncPlugin extends Plugin {
       return;
     }
     this.freshCreations.set(pathKey(file.path), { file, createdAt: performance.now() });
+  }
+
+  private trackMove(from: string, to: string, folder: boolean): void {
+    if (!this.ready || this.isExcluded(from) || this.isExcluded(to)) return;
+    const old = pathKey(from);
+    const next = pathKey(to);
+    if (old === next) return;
+    const matches = (key: string) => folder ? key.startsWith(old + "/") : key === old;
+    // Collapse repeated moves before the debounce timer fires. Obsidian can
+    // report both a folder event and individual descendant renames.
+    for (const [key, baseline] of Object.entries(this.state.files)) {
+      if (baseline.serverDeleted) continue;
+      const current = this.moves.get(key) ?? key;
+      if (!matches(current)) continue;
+      const target = next + current.slice(old.length);
+      if (target === key) this.moves.delete(key);
+      else this.moves.set(key, target);
+    }
+    this.fullRequested = true;
+  }
+
+  private async applyMoves(
+    index: SyncIndex, keys: Set<string>, generation: number,
+  ): Promise<void> {
+    for (const [from, to] of [...this.moves]) {
+      this.assertCurrentGeneration(generation);
+      const local = index.locals.get(to);
+      const source = index.remotes.get(from);
+      const target = index.remotes.get(to);
+      const base = this.state.files[from];
+      if (!local || index.locals.has(from) || !base || base.serverDeleted || !source || source.deleted) {
+        this.moves.delete(from);
+        continue;
+      }
+      keys.add(to);
+      const previous = this.state.files[to];
+      if (source.revision !== base.serverRevision || source.sha256 !== base.baseHash) {
+        keys.add(from);
+        continue;
+      }
+      if (target && (!target.deleted || !previous?.serverDeleted || previous.serverRevision !== target.revision)) {
+        // Never remove the source as a side effect of a destination conflict.
+        keys.delete(from);
+        if (target && !target.deleted && target.sha256 === local.version.sha256) {
+          this.moves.delete(from);
+          keys.add(from);
+        }
+        continue;
+      }
+      await this.readLocalSnapshot(local, generation);
+      if (await this.localPathExists(source.path) || this.moves.get(from) !== to) throw new SyncPassStaleError();
+      this.assertCurrentGeneration(generation);
+      const result = await this.requestJson<RenameResponse>("POST", "/v1/rename", {
+        from: source.path, to: local.version.path.normalize("NFC"),
+        fromBaseRevision: source.revision, toBaseRevision: target?.revision ?? 0,
+      });
+      this.assertCurrentGeneration(generation);
+      if (!result.source.deleted || result.destination.deleted ||
+          pathKey(result.source.path) !== from || pathKey(result.destination.path) !== to ||
+          result.destination.sha256 !== source.sha256) throw new SyncPassStaleError();
+      index.remotes.set(from, result.source);
+      index.remotes.set(to, result.destination);
+      // Record the moved bytes, not a possible newer edit on this device.
+      this.state.files[from] = { path: source.path, baseHash: null,
+        serverRevision: result.source.revision, serverDeleted: true };
+      const pending = this.moves.get(from);
+      this.moves.delete(from);
+      if (pending && pending !== to) this.moves.set(to, pending);
+      await this.saveBaseline(to, local.version.path, source.sha256, result.destination);
+      keys.add(from);
+      keys.add(to);
+    }
   }
 
   private onVaultRename(file: TFile, oldPath: string): void {
@@ -585,8 +660,11 @@ export default class FSyncPlugin extends Plugin {
         ...remotes.keys(),
       ]);
     }
+    await this.applyMoves(index, keys, generation);
     const { locals, remotes } = index;
     const conflicts: ConflictInfo[] = [];
+    const approved = this.approvedDeletes;
+    this.approvedDeletes = undefined;
     const decision = this.decision;
     this.decision = undefined;
     let deletes = 0;
@@ -652,7 +730,7 @@ export default class FSyncPlugin extends Plugin {
         }
         if (choice === "download" && remote && !remote.deleted) action = { kind: "download" };
       }
-      if (this.state.holdDeletes && (action.kind === "delete-local" || action.kind === "delete-remote") && choice !== action.kind) {
+      if ((this.state.holdDeletes || approved) && (action.kind === "delete-local" || action.kind === "delete-remote") && choice !== action.kind && !approved?.has(signature)) {
         conflicts.push({ path: displayPath, signature, remote: remote ?? undefined, deletion: action.kind, reason: action.kind,
           localHash: local?.version.sha256 ?? null, serverHash: remote?.sha256 ?? null });
         return;
@@ -1343,7 +1421,42 @@ export default class FSyncPlugin extends Plugin {
     }
     const modal = new Modal(this.app);
     modal.setTitle(tr("Review conflicts and deletions", "충돌 및 삭제 검토"));
-    modal.contentEl.createEl("p", {text: tr("The chosen version replaces the other copy. Approve deletions individually.", "선택한 버전으로 반대쪽 파일을 교체합니다. 삭제는 파일별로 승인하세요.")});
+    modal.contentEl.createEl("p", {text: tr("Review each conflict separately. Cancel all closes this window and leaves reviews pending.", "충돌은 파일별로 선택하세요. 모두 취소를 누르면 변경 없이 창만 닫히며 검토 항목은 유지됩니다.")});
+    const pending = this.lastConflicts.filter(item => item.signature && item.deletion);
+    const localCount = pending.filter(item => item.deletion === "delete-local").length;
+    const serverCount = pending.length - localCount;
+    const summary = tr(`Device ${localCount} · Server ${serverCount}`, `기기 ${localCount}개 · 서버 ${serverCount}개`);
+    const controls = new Setting(modal.contentEl)
+      .setName(tr("Pending deletions", "삭제 보류"))
+      .setDesc(summary);
+    controls.addButton(b => b.setButtonText(tr("Cancel all", "모두 취소")).onClick(() => modal.close()));
+    controls.addButton(b => {
+      if (requireApiVersion("1.13.0")) b.setDestructive();
+      else b.buttonEl.addClass("mod-warning");
+      b.setButtonText(tr("Delete all", "모두 삭제")).setDisabled(!pending.length).onClick(() => {
+        const confirm = new Modal(this.app);
+        confirm.setTitle(tr("Delete all pending files?", "삭제 보류 파일을 모두 삭제할까요?"));
+        confirm.contentEl.createEl("p", {text: summary});
+        confirm.contentEl.createEl("p", {text: tr("Device files go to trash. Server deletions can propagate to other devices. Conflicts are excluded.", "기기 파일은 휴지통으로 이동합니다. 서버 삭제는 다른 기기에도 반영될 수 있습니다. 충돌 파일은 제외됩니다.")});
+        new Setting(confirm.contentEl)
+          .addButton(cancel => cancel.setButtonText(tr("Cancel", "취소")).onClick(() => confirm.close()))
+          .addButton(ok => {
+            if (requireApiVersion("1.13.0")) ok.setDestructive().setCta();
+            else ok.buttonEl.addClass("mod-warning");
+            ok.setButtonText(tr(pending.length === 1 ? "Delete 1 file" : `Delete ${pending.length} files`, `${pending.length}개 삭제`)).onClick(async () => {
+              confirm.close();
+              if (this.syncing || pending.some(item => !this.lastConflicts.includes(item))) {
+                new Notice(tr("Reopen the review.", "검토 창을 다시 열어 주세요."));
+                return;
+              }
+              modal.close();
+              this.approvedDeletes = new Set(pending.map(item => item.signature!));
+              try { await this.runSync(true); } finally { this.approvedDeletes = undefined; }
+            });
+          });
+        confirm.open();
+      });
+    });
     const reasons: Record<string, string> = {
       "both-sides-changed": tr("Both copies changed", "양쪽에서 수정됨"),
       "initial-content-mismatch": tr("Different versions on first sync", "첫 연결에서 내용이 다름"),
@@ -1475,6 +1588,7 @@ export default class FSyncPlugin extends Plugin {
     const tokenChanged = this.syncSettings.token !== settings.token;
     const autoSyncDisabled = this.syncSettings.autoSync && !settings.autoSync;
     const scopeChanged = this.syncSettings.folders !== settings.folders;
+    if (serverChanged || tokenChanged || scopeChanged) this.moves.clear();
     if (serverChanged) this.state.lastSync = undefined;
     if (serverChanged || tokenChanged || autoSyncDisabled || scopeChanged || settings.seconds !== this.syncSettings.seconds) {
       this.cancelAutoWork(serverChanged);
