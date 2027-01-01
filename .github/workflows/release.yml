@@ -51,13 +51,6 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
-      - name: Verify the tested 0.5.9 build
-        run: |
-          sha256sum -c <<'HASHES'
-          2e88025e30b6fdf5f6bb1ecc4d23a42be9f22e671d0973c52eac38a7958de207  main.js
-          99528b06c79890d8784ddb84d6f561abb7354e8ff811961d8fd2041b868fd03e  styles.css
-          37ea234b41bcbdbf6420c244bf2aebab9ab1a673f7c7f157dfe2560cbacd26bf  manifest.json
-          HASHES
       - name: Collect release files
         run: |
           mkdir release
@@ -73,11 +66,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
-       (github.event_name == 'push' && github.event.before == '0394c8c8f57a248b9520c1ce72aad66daa8e16e9' &&
-        github.event.head_commit.message == 'Release FSync 0.5.9'))
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -93,7 +82,7 @@ jobs:
       - name: Reject an existing tag or a newer main commit
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.event_name == 'push' && '0.5.9' || inputs.version }}
+          VERSION: ${{ inputs.version }}
         run: |
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           test "$head" = "$GITHUB_SHA" || { echo "Run again on the latest main commit"; exit 1; }
@@ -109,7 +98,7 @@ jobs:
       - name: Publish from the exact build commit
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.event_name == 'push' && '0.5.9' || inputs.version }}
+          VERSION: ${{ inputs.version }}
         run: |
           gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "FSync $VERSION" \
