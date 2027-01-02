@@ -61,4 +61,4 @@ f2xm0321@gmail.com으로 문의하세요.
 친절하게 도와드립니다. :D
 
 
-Copyright © 2026 F2X0321. [GNU GPL version 3 only](LICENSE).
+Copyright © 2027 F2X0321. [GNU GPL version 3 only](LICENSE).
